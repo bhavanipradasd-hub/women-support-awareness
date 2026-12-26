@@ -1,98 +1,184 @@
-// 1. Initialise Express
+
 const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
+const bcrypt = require("bcryptjs");
 
 const app = express();
 const PORT = 5000;
 
-// 2. JSON Middleware
-app.use(express.json());
+// =====================================
+// MIDDLEWARE
+// =====================================
 
-// 3. Enable CORS
 app.use(cors({
-    origin: ["http://localhost:3000"],
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"]
+    origin: [
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allowedHeaders: ["Content-Type", "Authorization"]
 }));
 
+app.use(express.json());
 
-// ================= SCHEMAS =================
+// =====================================
+// USER SCHEMA
+// =====================================
 
-// 4. Admin User Schema
 const userSchema = new mongoose.Schema({
-    name: { type: String, required: true },
+    name: {
+        type: String,
+        required: true,
+        trim: true
+    },
     email: {
         type: String,
         required: true,
         unique: true,
-        lowercase: true
+        lowercase: true,
+        trim: true
     },
-    password: { type: String, required: true },
-    role: { type: String, default: "user" }
+    password: {
+        type: String,
+        required: true
+    },
+    role: {
+        type: String,
+        enum: ["user", "admin"],
+        default: "user"
+    }
 });
 
 const User = mongoose.model("User", userSchema);
-// 5. Resource Schema
-const isValidUrl = (value) => {
-    if (!value) return true;
-    try {
-        const u = new URL(value);
-        return u.protocol === "http:" || u.protocol === "https:";
-    } catch (e) {
-        return false;
-    }
-};
+
+// =====================================
+// RESOURCE SCHEMA
+// =====================================
 
 const resourceSchema = new mongoose.Schema({
-    title: { type: String, required: [true, "Title is required"], trim: true },
+    title: {
+        type: String,
+        required: true,
+        trim: true
+    },
     category: {
         type: String,
-        required: [true, "Category is required"],
+        required: true,
         enum: ["Rights", "Scheme", "Helpline", "Organization"]
     },
     description: {
         type: String,
-        required: [true, "Description is required"],
-        minlength: [20, "Description must be at least 20 characters"]
+        required: true,
+        minlength: 20
     },
-    contactNumber: { type: String, trim: true },
+    contactNumber: {
+        type: String,
+        trim: true
+    },
     websiteLink: {
         type: String,
         trim: true,
-        validate: { validator: isValidUrl, message: "Website link must be a valid URL" }
+        validate: {
+            validator: function(value) {
+                if (!value) return true;
+
+                try {
+                    const url = new URL(value);
+                    return ["http:", "https:"].includes(url.protocol);
+                } catch {
+                    return false;
+                }
+            },
+            message: "Invalid website URL"
+        }
     },
-    dateAdded: { type: Date, default: Date.now }
+    dateAdded: {
+        type: Date,
+        default: Date.now
+    }
 });
-const Resource = mongoose.model("Resource", resourceSchema, "addresources");
 
-// Error helper
-const handleError = (err, res) => {
-    if (err.name === "ValidationError") {
-        const messages = Object.values(err.errors).map((e) => e.message);
-        return res.status(400).json({ message: messages.join(", ") });
+const Resource = mongoose.model(
+    "Resource",
+    resourceSchema,
+    "addresources"
+);
+
+// =====================================
+// ERROR HANDLER
+// =====================================
+
+function handleError(error, res) {
+    console.error(error);
+
+    if (error.name === "ValidationError") {
+        return res.status(400).json({
+            message: Object.values(error.errors)
+                .map(item => item.message)
+                .join(", ")
+        });
     }
-    if (err.name === "CastError") {
-        return res.status(404).json({ message: "Resource not found" });
+
+    if (error.code === 11000) {
+        return res.status(409).json({
+            message: "Email already exists"
+        });
     }
-    res.status(500).json({ message: "Server error" });
-};
 
+    if (error.name === "CastError") {
+        return res.status(404).json({
+            message: "Resource not found"
+        });
+    }
 
-// ================= ADMIN =================
+    return res.status(500).json({
+        message: "Server error"
+    });
+}
 
+// =====================================
+// HOME ROUTE
+// =====================================
+
+app.get("/", (req, res) => {
+    res.send(
+        "Women Support and Awareness Portal is running successfully!"
+    );
+});
+
+// =====================================
 // USER REGISTRATION
-app.post("/api/auth/register", async(req, res) => {
-    try {
-        const { name, email, password } = req.body;
+// =====================================
 
-        if (!name || !email || !password) {
+app.post("/api/auth/register", async (req, res) => {
+    try {
+        const { name, email, password } = req.body || {};
+
+        if (
+            typeof name !== "string" ||
+            typeof email !== "string" ||
+            typeof password !== "string" ||
+            !name.trim() ||
+            !email.trim() ||
+            !password
+        ) {
             return res.status(400).json({
                 message: "All fields are required"
             });
         }
 
+        const normalizedEmail = email.trim().toLowerCase();
+
+        if (password.length < 6) {
+            return res.status(400).json({
+                message: "Password must contain at least 6 characters"
+            });
+        }
+
         const existingUser = await User.findOne({
-            email: email.toLowerCase()
+            email: normalizedEmail
         });
 
         if (existingUser) {
@@ -101,155 +187,328 @@ app.post("/api/auth/register", async(req, res) => {
             });
         }
 
+        const hashedPassword = await bcrypt.hash(password, 10);
+
         const newUser = await User.create({
-            name: name,
-            email: email.toLowerCase(),
-            password: password,
+            name: name.trim(),
+            email: normalizedEmail,
+            password: hashedPassword,
             role: "user"
         });
 
-        res.status(201).json({
+        return res.status(201).json({
             message: "Registration successful",
             user: {
                 name: newUser.name,
-                email: newUser.email
+                email: newUser.email,
+                role: newUser.role
             }
         });
 
     } catch (error) {
-        res.status(500).json({
-            message: "Server error"
-        });
+        return handleError(error, res);
     }
 });
 
-// 6. Admin Login
-app.post("/api/auth/login", async(req, res) => {
+// =====================================
+// USER LOGIN
+// =====================================
+
+app.post("/api/auth/login", async (req, res) => {
     try {
         const { email, password } = req.body || {};
 
-        if (!email || !password) {
-            return res.status(400).json({ message: "Email and password required" });
+        if (
+            typeof email !== "string" ||
+            typeof password !== "string" ||
+            !email.trim() ||
+            !password
+        ) {
+            return res.status(400).json({
+                message: "Email and password required"
+            });
         }
 
-        const user = await User.findOne({ email: email.toLowerCase() });
+        const user = await User.findOne({
+            email: email.trim().toLowerCase()
+        });
 
-        if (!user || user.password !== password) {
-            return res.status(400).json({ message: "Invalid email or password" });
+        if (!user) {
+            return res.status(401).json({
+                message: "Invalid email or password"
+            });
         }
 
-        res.json({ message: "Login successful", user: { name: user.name, email: user.email, role: user.role } });
-    } catch (err) {
-        res.status(500).json({ message: "Server error" });
+        const passwordMatch = await bcrypt.compare(
+            password,
+            user.password
+        );
+
+        if (!passwordMatch) {
+            return res.status(401).json({
+                message: "Invalid email or password"
+            });
+        }
+
+        return res.status(200).json({
+            message: "Login successful",
+            user: {
+                name: user.name,
+                email: user.email,
+                role: user.role
+            }
+        });
+
+    } catch (error) {
+        return handleError(error, res);
     }
 });
 
+// =====================================
+// GET ALL RESOURCES
+// =====================================
 
-// ================= RESOURCE MANAGEMENT =================
-
-// 7. Health Check
-app.get("/", (req, res) => {
-    res.send("Women Support Awareness Portal is running successfully with MongoDB.");
-});
-
-// 8. Fetch All Resources (optional ?category= and ?search=)
-app.get("/api/resources", async(req, res) => {
+app.get("/api/resources", async (req, res) => {
     try {
         const filter = {};
-        if (req.query.category) filter.category = req.query.category;
-        if (req.query.search) {
-            const safe = req.query.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            filter.title = { $regex: safe, $options: "i" };
+
+        if (req.query.category) {
+            filter.category = req.query.category;
         }
-        res.json(await Resource.find(filter).sort({ dateAdded: -1 }));
-    } catch (err) {
-        handleError(err, res);
+
+        if (req.query.search) {
+            filter.title = {
+                $regex: req.query.search.replace(
+                    /[.*+?^${}()|[\]\\]/g,
+                    "\\$&"
+                ),
+                $options: "i"
+            };
+        }
+
+        const resources = await Resource.find(filter)
+            .sort({ dateAdded: -1 });
+
+        res.status(200).json(resources);
+
+    } catch (error) {
+        handleError(error, res);
     }
 });
 
-// 9. Fetch Resource by ID
-app.get("/api/resources/:id", async(req, res) => {
+// =====================================
+// GET RESOURCE BY ID
+// =====================================
+
+app.get("/api/resources/:id", async (req, res) => {
     try {
         const resource = await Resource.findById(req.params.id);
-        if (!resource) return res.status(404).json({ message: "Resource not found" });
-        res.json(resource);
-    } catch (err) {
-        handleError(err, res);
+
+        if (!resource) {
+            return res.status(404).json({
+                message: "Resource not found"
+            });
+        }
+
+        res.status(200).json(resource);
+
+    } catch (error) {
+        handleError(error, res);
     }
 });
 
-// 10. Add Resource
-app.post("/api/resources", async(req, res) => {
-    try {
-        res.status(201).json(await Resource.create(req.body));
-    } catch (err) {
-        handleError(err, res);
-    }
-});
+// =====================================
+// ADD RESOURCE
+// =====================================
 
-// 11. Update Resource (PUT and PATCH rendum work aagum)
-const updateResource = async(req, res) => {
+app.post("/api/resources", async (req, res) => {
     try {
-        const updated = await Resource.findByIdAndUpdate(req.params.id, req.body, {
-            new: true,
-            runValidators: true
+        const resource = await Resource.create(req.body);
+
+        res.status(201).json({
+            message: "Resource added successfully",
+            resource
         });
-        if (!updated) return res.status(404).json({ message: "Resource not found" });
-        res.json(updated);
-    } catch (err) {
-        handleError(err, res);
-    }
-};
-app.put("/api/resources/:id", updateResource);
-app.patch("/api/resources/:id", updateResource);
 
-// 12. Delete Resource
-app.delete("/api/resources/:id", async(req, res) => {
-    try {
-        const result = await Resource.findByIdAndDelete(req.params.id);
-        if (!result) return res.status(404).json({ message: "Resource not found" });
-        res.json({ message: "Resource deleted successfully" });
-    } catch (err) {
-        handleError(err, res);
+    } catch (error) {
+        handleError(error, res);
     }
 });
 
+// =====================================
+// UPDATE RESOURCE
+// =====================================
 
-// ================= SAMPLE DATA (first time mattum) =================
+async function updateResource(req, res) {
+    try {
+        const resource = await Resource.findByIdAndUpdate(
+            req.params.id,
+            req.body,
+            {
+                new: true,
+                runValidators: true
+            }
+        );
 
-const sampleResources = [
-    { title: "Protection of Women from Domestic Violence Act, 2005", category: "Rights", description: "Law that protects women from physical, emotional, sexual and economic abuse at home and allows them to seek protection orders and residence.", websiteLink: "https://wcd.gov.in" },
-    { title: "Sexual Harassment of Women at Workplace (POSH) Act, 2013", category: "Rights", description: "Requires workplaces to set up an Internal Committee to handle complaints of sexual harassment and protects women at work.", websiteLink: "https://wcd.gov.in" },
-    { title: "Beti Bachao Beti Padhao", category: "Scheme", description: "Government campaign that promotes the survival, protection and education of the girl child across India.", websiteLink: "https://wcd.gov.in" },
-    { title: "Pradhan Mantri Matru Vandana Yojana", category: "Scheme", description: "Maternity benefit scheme that gives financial support to pregnant and lactating women for the first living child.", websiteLink: "https://wcd.gov.in" },
-    { title: "Women Helpline 181", category: "Helpline", description: "24x7 helpline that gives emergency and non-emergency support and information to women affected by violence.", contactNumber: "181" },
-    { title: "Emergency Response Support System (112)", category: "Helpline", description: "Single emergency number for police, fire and ambulance help anywhere in India, available all day.", contactNumber: "112" },
-    { title: "National Commission for Women", category: "Organization", description: "Statutory body that reviews laws for women, takes up complaints and advises the government on issues affecting women.", websiteLink: "https://ncw.nic.in" },
-    { title: "One Stop Centre (Sakhi)", category: "Organization", description: "Centres that give women affected by violence medical aid, police help, legal counselling and temporary shelter under one roof.", contactNumber: "181", websiteLink: "https://wcd.gov.in" }
-];
+        if (!resource) {
+            return res.status(404).json({
+                message: "Resource not found"
+            });
+        }
 
-async function seedIfEmpty() {
-    if ((await User.countDocuments()) === 0) {
-        await User.create({ name: "Admin", email: "admin@portal.com", password: "admin123" });
-        console.log("Admin created: admin@portal.com / admin123");
-    }
-    if ((await Resource.countDocuments()) === 0) {
-        await Resource.insertMany(sampleResources);
-        console.log("8 sample resources added");
+        res.status(200).json({
+            message: "Resource updated successfully",
+            resource
+        });
+
+    } catch (error) {
+        handleError(error, res);
     }
 }
 
+app.put("/api/resources/:id", updateResource);
+app.patch("/api/resources/:id", updateResource);
 
-// ================= START =================
+// =====================================
+// DELETE RESOURCE
+// =====================================
 
-// 13. Connect to MongoDB
-mongoose.connect("mongodb://127.0.0.1:27017/women-support-awareness-portal")
-    .then(async() => {
+app.delete("/api/resources/:id", async (req, res) => {
+    try {
+        const resource = await Resource.findByIdAndDelete(
+            req.params.id
+        );
+
+        if (!resource) {
+            return res.status(404).json({
+                message: "Resource not found"
+            });
+        }
+
+        res.status(200).json({
+            message: "Resource deleted successfully"
+        });
+
+    } catch (error) {
+        handleError(error, res);
+    }
+});
+
+// =====================================
+// SAMPLE RESOURCES
+// =====================================
+
+const sampleResources = [
+    {
+        title: "Protection of Women from Domestic Violence Act, 2005",
+        category: "Rights",
+        description: "Law protecting women from domestic violence and allowing them to seek legal protection.",
+        websiteLink: "https://wcd.gov.in"
+    },
+    {
+        title: "POSH Act, 2013",
+        category: "Rights",
+        description: "Law requiring workplaces to establish committees to address sexual harassment complaints.",
+        websiteLink: "https://wcd.gov.in"
+    },
+    {
+        title: "Beti Bachao Beti Padhao",
+        category: "Scheme",
+        description: "Government campaign promoting the protection and education of girl children.",
+        websiteLink: "https://wcd.gov.in"
+    },
+    {
+        title: "Pradhan Mantri Matru Vandana Yojana",
+        category: "Scheme",
+        description: "Maternity benefit scheme providing financial support to eligible pregnant women.",
+        websiteLink: "https://wcd.gov.in"
+    },
+    {
+        title: "Women Helpline 181",
+        category: "Helpline",
+        description: "Helpline providing assistance and support to women in need.",
+        contactNumber: "181"
+    },
+    {
+        title: "Emergency Response Support System",
+        category: "Helpline",
+        description: "Emergency assistance number for police, fire and ambulance services.",
+        contactNumber: "112"
+    },
+    {
+        title: "National Commission for Women",
+        category: "Organization",
+        description: "Organization working to protect women's rights and address complaints.",
+        websiteLink: "https://ncw.nic.in"
+    },
+    {
+        title: "One Stop Centre Sakhi",
+        category: "Organization",
+        description: "Centres providing medical, legal and counselling support to women.",
+        contactNumber: "181",
+        websiteLink: "https://wcd.gov.in"
+    }
+];
+
+// =====================================
+// DATABASE SEEDING
+// =====================================
+
+async function seedIfEmpty() {
+    const admin = await User.findOne({
+        email: "admin@portal.com"
+    });
+
+    if (!admin) {
+        const hashedPassword = await bcrypt.hash(
+            "admin123",
+            10
+        );
+
+        await User.create({
+            name: "Admin",
+            email: "admin@portal.com",
+            password: hashedPassword,
+            role: "admin"
+        });
+
+        console.log("Admin account created");
+    }
+
+    const count = await Resource.countDocuments();
+
+    if (count === 0) {
+        await Resource.insertMany(sampleResources);
+        console.log("Sample resources added");
+    }
+}
+
+// =====================================
+// START SERVER
+// =====================================
+
+async function startServer() {
+    try {
+        await mongoose.connect(
+            process.env.MONGO_URI ||
+            "mongodb://localhost:27017/women-support-awareness-portal"
+        );
         console.log("MongoDB connected successfully!");
+
         await seedIfEmpty();
 
         app.listen(PORT, () => {
-            console.log(`Server running on port ${PORT}`);
+            console.log("================================");
+            console.log("Women Support Awareness Portal");
+            console.log("Backend running successfully");
+            console.log(`http://localhost:${PORT}`);
+            console.log("================================");
         });
-    })
-    .catch(err => console.log(err));
+
+    } catch (error) {
+        console.error("Server startup error:", error);
+        process.exit(1);
+    }
+}
+
+startServer();
